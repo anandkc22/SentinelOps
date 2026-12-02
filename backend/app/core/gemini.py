@@ -39,18 +39,49 @@ def _is_transient_error(exc: Exception) -> bool:
     )
 
 
-def embed_texts_sync(texts: list[str]) -> list[list[float]]:
+def _prepare_embedding_request(
+    model_name: str, texts: list[str], task_type: str | None
+) -> tuple[list[str], dict[str, Any]]:
+    """Build model-specific embedding inputs and config (both 768-dim).
+
+    - `gemini-embedding-001` supports the `task_type` config parameter.
+    - `gemini-embedding-2` expects task instructions in the input prompt instead
+      of `task_type`.
+    """
+    embed_config: dict[str, Any] = {"output_dimensionality": settings.EMBEDDING_DIM}
+    if not task_type:
+        return texts, embed_config
+
+    if "embedding-2" in model_name:
+        if task_type == "RETRIEVAL_DOCUMENT":
+            prefix = "task: retrieval document | content: "
+        elif task_type == "RETRIEVAL_QUERY":
+            prefix = "task: search result | query: "
+        else:
+            prefix = f"task: {task_type.lower()} | content: "
+        return [f"{prefix}{t}" for t in texts], embed_config
+
+    embed_config["task_type"] = task_type
+    return texts, embed_config
+
+
+def embed_texts_sync(
+    texts: list[str], task_type: str | None = None
+) -> list[list[float]]:
     """Generate 768-dim embeddings with retry on 429/503 and model fallback."""
     client = genai.Client(api_key=settings.GEMINI_API_KEY)
     last_exc: Exception | None = None
 
     for model_name in _embedding_models():
+        prepared_texts, embed_config = _prepare_embedding_request(
+            model_name, texts, task_type
+        )
         for attempt in range(5):
             try:
                 result = client.models.embed_content(
                     model=model_name,
-                    contents=texts,
-                    config={"output_dimensionality": settings.EMBEDDING_DIM},
+                    contents=prepared_texts,
+                    config=embed_config,
                 )
                 return [list(e.values) for e in result.embeddings]
             except Exception as exc:
@@ -74,9 +105,11 @@ def embed_texts_sync(texts: list[str]) -> list[list[float]]:
     raise last_exc
 
 
-async def embed_texts(texts: list[str]) -> list[list[float]]:
+async def embed_texts(
+    texts: list[str], task_type: str | None = None
+) -> list[list[float]]:
     """Async wrapper for embed_texts_sync."""
-    return await asyncio.to_thread(embed_texts_sync, texts)
+    return await asyncio.to_thread(embed_texts_sync, texts, task_type)
 
 
 async def invoke_structured_llm(schema: type[Any], messages: list[Any]) -> Any:

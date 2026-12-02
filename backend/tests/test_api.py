@@ -166,6 +166,9 @@ async def test_list_runbooks_excludes_embedding() -> None:
         id=1,
         title="DB Connection Pool Exhaustion Recovery",
         service_name="checkout-api",
+        category="database",
+        environment="production",
+        is_synthetic=True,
         content="## Symptoms\n- Pool exhausted",
         embedding=[0.1] * 768,
     )
@@ -189,9 +192,13 @@ async def test_list_runbooks_excludes_embedding() -> None:
             "id": 1,
             "title": "DB Connection Pool Exhaustion Recovery",
             "service_name": "checkout-api",
+            "category": "database",
+            "environment": "production",
+            "is_synthetic": True,
             "content": "## Symptoms\n- Pool exhausted",
         }
     ]
+    assert "embedding" not in data[0]
 
 
 @pytest.mark.asyncio

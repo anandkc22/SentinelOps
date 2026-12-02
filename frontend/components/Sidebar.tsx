@@ -27,6 +27,7 @@ function getStatusDotClass(status: IncidentStatus): string {
     case 'escalated':
       return 'bg-[var(--status-warn)]';
     case 'rejected':
+    case 'failed':
       return 'bg-[var(--status-danger)]';
     case 'waiting_approval':
       return 'bg-[var(--accent)]';

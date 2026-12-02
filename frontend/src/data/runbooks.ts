@@ -3,116 +3,131 @@ export interface SeededRunbook {
   code: string;
   title: string;
   service_name: string;
+  category: string;
+  environment: string;
+  is_synthetic: boolean;
   content: string;
 }
 
 export const SEEDED_RUNBOOKS: SeededRunbook[] = [
   {
     id: 1,
-    code: 'RB-001',
-    title: 'DB Connection Pool Exhaustion Recovery',
-    service_name: 'checkout-api',
-    content: `## Symptoms
-- HikariCP or PgBouncer logs: "Connection is not available, request timed out after 30000ms"
-- HTTP 500 spikes on /checkout endpoint; p99 latency > 10 s.
-- Active connection count pinned at max_pool_size (default 20).
-
-## Root Cause Checklist
-1. Long-running transactions holding connections (check pg_stat_activity for idle-in-transaction > 60 s).
-2. Missing connection release in a try/finally block after ORM session usage.
-3. Sudden traffic spike exceeding pool headroom.
-
-## Remediation Steps
-1. Immediately terminate idle-in-transaction sessions:
-   SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE state = 'idle in transaction' AND query_start < now() - interval '2 minutes';
-2. Increase pool size to 50 in env var DB_POOL_MAX_SIZE and restart pods.
-3. Add statement_timeout = '30s' to postgresql.conf to prevent future leaks.
-4. Deploy code fix wrapping all ORM calls in \`async with session.begin():\`.`,
+    code: "RB-001",
+    title: "DB Connection Pool Exhaustion Recovery",
+    service_name: "checkout-api",
+    category: "database",
+    environment: "production",
+    is_synthetic: true,
+    content: "> **Synthetic Demo Runbook** \u2014 Fictional operational procedure for SentinelOps evaluation.\n\n## Symptoms\n- HikariCP or PgBouncer logs: `Connection is not available, request timed out after 30000ms` or SQLAlchemy `QueuePool limit reached`.\n- HTTP 500 spikes on `/checkout` endpoints; p99 latency > 10s while CPU remains normal.\n- Active DB connection count pinned at `max_pool_size` (default 20) with `pending_threads > 50` and `idle = 0`.\n\n## Possible Causes\n1. Long-running transactions holding connections open (`pg_stat_activity` shows `idle in transaction` > 60s).\n2. Missing connection release in a `try/finally` or `async with` block after ORM session usage.\n3. Sudden traffic burst (e.g., flash sale) exceeding configured pool headroom across pods.\n4. Unindexed query or table lock causing connection hold time to exceed request arrival rate.\n\n## Diagnostic Steps\n1. Inspect active backends and lock waits in PostgreSQL:\n   `SELECT pid, state, now() - state_change AS duration, left(query, 80) FROM pg_stat_activity WHERE datname = 'checkout_db' ORDER BY duration DESC;`\n2. Check HikariCP / PgBouncer metrics (`hikaricp_connections_active`, `hikaricp_connections_pending`, `pgbouncer_pools_cl_waiting`).\n3. Correlate spike start time with recent deployments or upstream traffic surges.\n\n## Remediation Conditions\n- Only terminate `idle in transaction` backends older than 120s that are not running schema migrations.\n- Only increase `DB_POOL_MAX_SIZE` if PostgreSQL `max_connections` has sufficient headroom (`pods * new_pool_size < 0.8 * max_connections`).\n\n## Remediation Steps\n1. Terminate stale `idle in transaction` sessions holding locks:\n   `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE state = 'idle in transaction' AND now() - state_change > interval '120 seconds';`\n2. Increase pool size in deployment env (`DB_POOL_MAX_SIZE=50`) if traffic exceeds capacity and roll pods.\n3. Enforce `statement_timeout = '30s'` and `idle_in_transaction_session_timeout = '60s'` on the database role.\n4. Patch application code to wrap all ORM calls in `async with session.begin():`.\n\n## Validation Steps\n- Confirm `hikaricp_connections_pending` drops to `0` and `idle` connections recover within 2 minutes.\n- Verify HTTP 500 rate on `/checkout` returns to `< 0.1%` and p99 latency drops below `500ms`.\n\n## Rollback Considerations\n- Terminated transactions are rolled back automatically by PostgreSQL; callers must retry idempotently.\n- If raising `DB_POOL_MAX_SIZE` saturates PostgreSQL CPU or hits `FATAL: sorry, too many clients already`, revert `DB_POOL_MAX_SIZE` to `20` and enable PgBouncer transaction pooling.\n\n## Escalation Conditions\n- Escalate to Database Reliability Engineering (DBRE) if `max_connections` is exhausted, blocking locks persist from active DDL, or replication lag exceeds 30s.\n",
   },
   {
     id: 2,
-    code: 'RB-002',
-    title: 'Auth Service NullPointerException Runbook',
-    service_name: 'auth-service',
-    content: `## Symptoms
-- java.lang.NullPointerException in AuthTokenValidator.validate() at line 87.
-- 401 Unauthorized responses for all users; login page shows "Service Unavailable".
-- Error burst starts exactly after a deployment (check last CI/CD run).
-
-## Root Cause Checklist
-1. Missing environment variable \`JWT_PUBLIC_KEY_PATH\` after infra migration.
-2. Key rotation cron job ran but the new PEM file was not mounted into the container.
-3. Race condition: service starts accepting requests before key store is initialized.
-
-## Remediation Steps
-1. Verify env var: kubectl exec deploy/auth-service -- printenv | grep JWT_PUBLIC_KEY_PATH.
-2. If missing, patch deployment: kubectl set env deploy/auth-service JWT_PUBLIC_KEY_PATH=/etc/keys/pub.pem.
-3. If PEM missing, re-run key rotation job: kubectl create job --from=cronjob/key-rotator manual-rotate.
-4. Add a readiness probe that checks key store initialization before marking pod Ready.`,
+    code: "RB-002",
+    title: "Auth Service NullPointerException Runbook",
+    service_name: "auth-service",
+    category: "auth",
+    environment: "production",
+    is_synthetic: true,
+    content: "> **Synthetic Demo Runbook** \u2014 Fictional operational procedure for SentinelOps evaluation.\n\n## Symptoms\n- `java.lang.NullPointerException` in `AuthTokenValidator.validate()` (or `TokenClaimsMapper`) during JWT verification.\n- Widespread `401 Unauthorized` or `500 Internal Server Error` responses across `/login` and `/v2/oauth/refresh`.\n- Error burst begins immediately after a deployment, pod restart, or key-rotation job.\n\n## Possible Causes\n1. Missing `JWT_PUBLIC_KEY_PATH` environment variable in deployment manifest after infra migration.\n2. Key-rotation cron job generated a new keypair, but the PEM secret volume was not mounted into pods.\n3. Readiness probe marks pod `Ready` before the asymmetric key store finishes loading on startup.\n4. Null claim field (`claims.getTenantScopes()`) in legacy SSO tokens not guarded by null-safe defaults.\n\n## Diagnostic Steps\n1. Verify environment configuration on running pods:\n   `kubectl exec deploy/auth-service -- printenv | grep JWT_PUBLIC_KEY_PATH`\n2. Verify key file presence and permissions:\n   `kubectl exec deploy/auth-service -- ls -la /etc/keys/pub.pem`\n3. Check recent rollout history and commit diff:\n   `kubectl rollout history deploy/auth-service`\n\n## Remediation Conditions\n- Apply `update_env_var` only when `JWT_PUBLIC_KEY_PATH` is missing or points to a non-existent path while the Secret volume is mounted.\n- Trigger `restart_deployment` if the secret was updated out-of-band and pods hold stale in-memory key state.\n\n## Remediation Steps\n1. Restore missing env var on the deployment:\n   `kubectl set env deployment/auth-service JWT_PUBLIC_KEY_PATH=/etc/keys/pub.pem`\n2. If the PEM secret is missing, re-run the rotation job:\n   `kubectl create job --from=cronjob/key-rotator manual-rotate`\n3. Roll pods if key state is stale: `kubectl rollout restart deployment/auth-service`.\n4. Add a startup/readiness probe verifying `/actuator/health/readiness` checks key store initialization.\n\n## Validation Steps\n- Confirm `401`/`500` error rate on `/login` and `/oauth/refresh` returns to baseline (`< 0.5%`).\n- Verify JWT signature verification succeeds for both newly issued and active session tokens.\n\n## Rollback Considerations\n- If the NPE was introduced by a code change (e.g., unguarded claim dereference), roll back to the previous ReplicaSet: `kubectl rollout undo deployment/auth-service`.\n- Do not delete previous public keys from JWKS until all active tokens signed by that key have expired.\n\n## Escalation Conditions\n- Escalate to Security Engineering / Identity On-Call if private signing keys are suspected compromised, missing from KMS/Vault, or tokens fail validation across multiple regions.\n",
   },
   {
     id: 3,
-    code: 'RB-003',
-    title: 'Redis Cache Timeout Troubleshooting',
-    service_name: 'session-service',
-    content: `## Symptoms
-- redis.exceptions.TimeoutError: Timeout reading from socket after 1.0 seconds.
-- User sessions lost; "Please log in again" errors across all services.
-- Redis INFO shows used_memory > maxmemory; eviction policy is noeviction.
-
-## Root Cause Checklist
-1. Memory pressure: large session payloads (> 5 KB each) combined with user growth.
-2. Slow Lua scripts blocking the event loop (SLOWLOG GET 10).
-3. Network partition between app pods and Redis Sentinel.
-
-## Remediation Steps
-1. Flush expired keys: redis-cli --scan --pattern 'sess:*' | head -1000 | xargs redis-cli DEL.
-2. Set eviction policy to allkeys-lru: CONFIG SET maxmemory-policy allkeys-lru.
-3. Increase maxmemory to 512mb: CONFIG SET maxmemory 512mb && CONFIG REWRITE.
-4. Compress session payloads (switch serializer from JSON to msgpack).
-5. Investigate Lua scripts: SLOWLOG GET 10 and optimize or remove.`,
+    code: "RB-003",
+    title: "Redis Cache Timeout Troubleshooting",
+    service_name: "session-service",
+    category: "cache",
+    environment: "production",
+    is_synthetic: true,
+    content: "> **Synthetic Demo Runbook** \u2014 Fictional operational procedure for SentinelOps evaluation.\n\n## Symptoms\n- `redis.exceptions.TimeoutError: Timeout reading from socket after 1.0 seconds` in `session-service` or `inventory-worker`.\n- Users logged out unexpectedly (\"Please log in again\") or elevated cache-miss fallback load on PostgreSQL.\n- `Redis INFO` shows `used_memory` near `maxmemory` with `maxmemory-policy noeviction`, or `SLOWLOG` entries > 500ms.\n\n## Possible Causes\n1. Memory exhaustion under `noeviction` policy causing write/session-creation commands to stall or error.\n2. Blocking `KEYS *` or expensive Lua (`EVAL`) scripts stalling the single-threaded Redis event loop.\n3. Connection pool saturation or `blocked_clients` spike due to `BLPOP`/pubsub contention.\n4. Network packet loss or Sentinel failover in progress between app pods and Redis primary.\n\n## Diagnostic Steps\n1. Check memory and client metrics: `redis-cli INFO memory` and `redis-cli INFO clients`.\n2. Inspect slow commands blocking the event loop: `redis-cli SLOWLOG GET 10`.\n3. Check eviction policy and keyspace TTL distribution: `redis-cli CONFIG GET maxmemory-policy`.\n\n## Remediation Conditions\n- Switch `maxmemory-policy` to `allkeys-lru` only for cache/session stores where eviction is safe (never for persistent queues).\n- Restarting client deployments is appropriate when client connection pools are wedged after a Redis failover or slowlog spike.\n\n## Remediation Steps\n1. Update eviction policy to `allkeys-lru` to prevent write stalls:\n   `kubectl set env deployment/session-service REDIS_MAXMEMORY_POLICY=allkeys-lru` (and `CONFIG SET maxmemory-policy allkeys-lru`).\n2. Increase `maxmemory` headroom (e.g., `512mb` -> `1024mb`) if memory pressure persists.\n3. Terminate/optimize blocking Lua scripts or replace `KEYS` scans with `SCAN`.\n4. Restart affected client pods if connection pools remain stalled: `kubectl rollout restart deployment/session-service`.\n\n## Validation Steps\n- Verify `redis-cli --latency` p99 drops below `5ms` and `blocked_clients` returns to `0`.\n- Confirm `TimeoutError` exceptions cease in application logs and session hit rate stabilizes above `90%`.\n\n## Rollback Considerations\n- Switching to `allkeys-lru` may evict active sessions under memory pressure; monitor login volume after change.\n- Reverting `maxmemory-policy` to `noeviction` requires ensuring `used_memory < 75%` of `maxmemory` first.\n\n## Escalation Conditions\n- Escalate to Cache/Platform SRE if Redis Sentinel reports split-brain, replication link is down > 60s, or OOM killer terminates `redis-server`.\n",
   },
   {
     id: 4,
-    code: 'RB-004',
-    title: 'Kafka Consumer Lag Remediation',
-    service_name: 'order-processor',
-    content: `## Symptoms
-- Consumer group 'order-processor-cg' lag > 500 000 messages on partition 0-5.
-- Order fulfillment delayed by 15+ minutes; SLA breach on order confirmation emails.
-- Consumer logs: "CommitFailedException: Commit cannot be completed since the group has already rebalanced".
-
-## Root Cause Checklist
-1. Consumer processing time exceeds max.poll.interval.ms (default 300 s).
-2. Partition rebalancing storm caused by frequent pod restarts (OOMKilled).
-3. Upstream producer burst (flash sale) overwhelmed consumer throughput.
-
-## Remediation Steps
-1. Scale consumer group horizontally: kubectl scale deploy/order-processor --replicas=6.
-2. Increase max.poll.interval.ms to 600000 and max.poll.records to 100.
-3. If OOMKilled: raise memory limit to 1Gi in deployment spec.
-4. Add a dead-letter topic for repeatedly failing messages to prevent poison-pill blocking.
-5. Post-incident: implement backpressure with a rate-limiting sidecar.`,
+    code: "RB-004",
+    title: "Kafka Consumer Lag Remediation",
+    service_name: "order-processor",
+    category: "messaging",
+    environment: "production",
+    is_synthetic: true,
+    content: "> **Synthetic Demo Runbook** \u2014 Fictional operational procedure for SentinelOps evaluation.\n\n## Symptoms\n- Consumer group `order-processor-cg` lag exceeds `500,000` messages across partitions `0\u20135`.\n- Order confirmation emails and downstream fulfillment delayed by 15+ minutes.\n- Consumer logs report `CommitFailedException: Commit cannot be completed since the group has already rebalanced`.\n\n## Possible Causes\n1. Per-batch processing time exceeds `max.poll.interval.ms` (default `300s`), triggering consumer eviction and rebalance storms.\n2. Frequent pod `OOMKilled` restarts causing continuous group rebalancing.\n3. Upstream producer burst (flash sale or batch replay) exceeding current consumer replica throughput.\n4. Poison-pill message causing repeated deserialization/processing retries on a partition.\n\n## Diagnostic Steps\n1. Inspect consumer group lag and partition assignment:\n   `kafka-consumer-groups.sh --bootstrap-server kafka:9092 --describe --group order-processor-cg`\n2. Check pod health and OOM events: `kubectl describe pods -l app=order-processor`.\n3. Verify `MAX_REPLICAS` <= topic partition count (scaling beyond partition count leaves idle consumers).\n\n## Remediation Conditions\n- Scale `order-processor` replicas horizontally up to the topic partition count (e.g., 6 partitions -> max 6 replicas).\n- Do not scale beyond partition count without increasing topic partitions first.\n\n## Remediation Steps\n1. Scale consumer deployment horizontally to match partition parallelism:\n   `kubectl scale deployment/order-processor --replicas=6`\n2. Tune consumer poll settings (`max.poll.interval.ms=600000`, `max.poll.records=100`) to prevent rebalance storms.\n3. If pods are `OOMKilled`, raise container memory limit to `1Gi`.\n4. Route repeatedly failing poison-pill records to `order-processor-dlq`.\n\n## Validation Steps\n- Confirm consumer group state transitions from `PreparingRebalance` to `Stable`.\n- Verify lag monotonically decreases over 5 minutes and `CommitFailedException` stops appearing.\n\n## Rollback Considerations\n- Scaling replicas back down should wait until lag drops below `10,000` to avoid another rebalance spike.\n- Raising `max.poll.interval.ms` increases time to detect a genuinely hung consumer.\n\n## Escalation Conditions\n- Escalate to Streaming Platform Team if Kafka brokers show under-replicated partitions, disk > 85%, or lag continues growing at max partition parallelism.\n",
   },
   {
     id: 5,
-    code: 'RB-005',
-    title: 'TLS Certificate Expiry Emergency Response',
-    service_name: 'api-gateway',
-    content: `## Symptoms
-- NET::ERR_CERT_DATE_INVALID in browser; curl: "SSL certificate problem: certificate has expired".
-- All HTTPS traffic fails; health-check probes return connection-refused.
-- cert-manager logs: "Failed to renew certificate: ACME challenge timed out".
-
-## Root Cause Checklist
-1. cert-manager ClusterIssuer DNS01 challenge failed (DNS provider API key expired).
-2. Let's Encrypt rate limit hit (> 50 certs per registered domain per week).
-3. Ingress annotation mismatch after Helm chart upgrade dropped tls-secret reference.
-
-## Remediation Steps
-1. Emergency: manually upload a valid cert: kubectl create secret tls gw-tls --cert=fullchain.pem --key=privkey.pem -n ingress.
-2. Patch ingress to reference new secret: kubectl annotate ingress api-gw nginx.ingress.kubernetes.io/ssl-redirect="true" --overwrite.
-3. Fix cert-manager issuer: update DNS provider API key in Secret and re-trigger: kubectl delete certificate api-gw-cert (cert-manager recreates it).
-4. Add a PagerDuty alert for certs expiring within 14 days: x509-certificate-exporter Helm chart.`,
+    code: "RB-005",
+    title: "TLS Certificate Expiry Emergency Response",
+    service_name: "api-gateway",
+    category: "networking",
+    environment: "production",
+    is_synthetic: true,
+    content: "> **Synthetic Demo Runbook** \u2014 Fictional operational procedure for SentinelOps evaluation.\n\n## Symptoms\n- Clients and browsers report `NET::ERR_CERT_DATE_INVALID` or `curl: (60) SSL certificate problem: certificate has expired`.\n- External HTTPS requests fail TLS handshake; ingress health-check probes fail.\n- `cert-manager` logs show `Failed to renew certificate: ACME challenge timed out` or DNS01 authorization failure.\n\n## Possible Causes\n1. `cert-manager` ClusterIssuer DNS01 API credentials expired or lacked permissions.\n2. ACME / Let's Encrypt rate limit reached (> 50 certificates per registered domain per week).\n3. Helm chart upgrade dropped or renamed the `tls.secretName` annotation on the Ingress resource.\n4. Ingress controller cached an expired certificate in memory and requires a reload/restart.\n\n## Diagnostic Steps\n1. Inspect live certificate expiry:\n   `openssl s_client -connect api.example.com:443 -servername api.example.com </dev/null 2>/dev/null | openssl x509 -noout -dates`\n2. Check `cert-manager` Certificate and Order status:\n   `kubectl describe certificate api-gw-cert -n ingress`\n3. Inspect `cert-manager` controller logs for ACME challenge errors.\n\n## Remediation Conditions\n- If a valid renewed TLS secret already exists in Kubernetes but the gateway serves the old cert, restart `api-gateway` pods.\n- If the ACME DNS01 API key or ingress TLS configuration is broken, update the credential/env configuration and re-trigger issuance.\n\n## Remediation Steps\n1. Emergency manual cert upload if automated renewal is blocked:\n   `kubectl create secret tls gw-tls --cert=fullchain.pem --key=privkey.pem -n ingress --dry-run=client -o yaml | kubectl apply -f -`\n2. Update expired DNS01 provider credentials or ingress TLS config and re-trigger `cert-manager`:\n   `kubectl delete certificate api-gw-cert -n ingress`\n3. Restart `api-gateway` ingress pods to flush cached TLS contexts:\n   `kubectl rollout restart deployment/api-gateway`\n4. Configure `x509-certificate-exporter` alerts for certificates expiring within 14 days.\n\n## Validation Steps\n- Run `openssl s_client` against the public endpoint and verify `notAfter` is > 30 days in the future.\n- Confirm external synthetic HTTPS probes return `HTTP 200` with zero TLS handshake errors.\n\n## Rollback Considerations\n- Never revert to an expired secret; if a newly issued cert has a SAN mismatch, restore the backup wildcard cert secret immediately.\n\n## Escalation Conditions\n- Escalate to Infrastructure Security / NetOps if private keys are lost, CA rate limits block issuance across all domains, or CDN edge termination is out of sync.\n",
+  },
+  {
+    id: 6,
+    code: "RB-006",
+    title: "[Synthetic] Kubernetes Pod CrashLoopBackOff & OOMKilled Triage",
+    service_name: "inventory-service",
+    category: "compute",
+    environment: "production",
+    is_synthetic: true,
+    content: "> **Synthetic Demo Runbook** \u2014 Fictional operational procedure for SentinelOps evaluation.\n\n## Symptoms\n- Kubernetes pod status shows `CrashLoopBackOff` with `Last State: Terminated (Reason: OOMKilled, Exit Code: 137)`.\n- Service throughput degrades as healthy replica count drops below minimum HPA target.\n- Node kernel logs (`dmesg`) record `Memory cgroup out of memory: Killed process`.\n\n## Possible Causes\n1. Unbounded in-memory cache or large bulk payload loaded into heap without pagination.\n2. JVM `-Xmx` or Node `--max-old-space-size` exceeds container cgroup memory limit.\n3. Recent deployment introduced a memory leak or increased baseline footprint.\n\n## Diagnostic Steps\n1. Check pod termination reason and restart count:\n   `kubectl describe pod -l app=inventory-service | grep -A 5 \"Last State\"`\n2. Inspect container memory usage vs limit prior to crash (`container_memory_working_set_bytes`).\n3. Check recent commits or config changes affecting heap/batch sizes.\n\n## Remediation Conditions\n- Restarting or scaling up replicas restores short-term capacity while memory limits or leaky deployments are addressed.\n- Do not increase memory limits indefinitely if a linear memory leak is confirmed; roll back the offending release instead.\n\n## Remediation Steps\n1. Scale deployment to distribute load across more pods if traffic-driven:\n   `kubectl scale deployment/inventory-service --replicas=5`\n2. Update heap/memory env configuration (e.g., `JAVA_TOOL_OPTIONS=-Xmx768m` within a `1Gi` limit) or restart wedged pods.\n3. Capture heap dump before termination on a canary pod if leak root cause is unknown.\n\n## Validation Steps\n- Confirm all pods reach `Running (1/1 Ready)` with `0` restarts over 10 minutes.\n- Verify working-set memory stabilizes below `75%` of container limit.\n\n## Rollback Considerations\n- If OOMKilled started immediately after a new image tag, roll back with `kubectl rollout undo deployment/inventory-service`.\n\n## Escalation Conditions\n- Escalate to Platform Engineering if node-level memory pressure causes `Evicted` pods across multiple namespaces.\n",
+  },
+  {
+    id: 7,
+    code: "RB-007",
+    title: "[Synthetic] Upstream Payment Gateway 502 & Circuit Breaker Open",
+    service_name: "payment-api",
+    category: "networking",
+    environment: "production",
+    is_synthetic: true,
+    content: "> **Synthetic Demo Runbook** \u2014 Fictional operational procedure for SentinelOps evaluation.\n\n## Symptoms\n- `payment-api` logs `HTTP 502 Bad Gateway` from upstream settlement proxy (`stripe-proxy-eu-west`) with `Retry: 3/3`.\n- Resilience4j / Envoy circuit breaker transitions to `OPEN` state, failing fast on checkout payments.\n- Elevated latency (`> 4000ms`) followed by connection resets from upstream gateway.\n\n## Possible Causes\n1. Upstream payment processor regional degradation or TLS/keepalive mismatch on proxy.\n2. Stale DNS resolution or dead upstream endpoints cached in HTTP client connection pool.\n3. Misconfigured gateway timeout or retry storm amplifying upstream brownout.\n\n## Diagnostic Steps\n1. Check upstream processor status page and regional proxy health metrics.\n2. Inspect `payment-api` HTTP client pool metrics and circuit breaker state (`resilience4j_circuitbreaker_state`).\n3. Test direct connectivity and TLS handshake from a diagnostic pod to the settlement proxy.\n\n## Remediation Conditions\n- Restart `payment-api` pods if stale keepalive/DNS entries are wedged after an upstream failover.\n- Update `PAYMENT_UPSTREAM_TIMEOUT_MS` or failover region env var if upstream regional proxy is degraded.\n\n## Remediation Steps\n1. Switch traffic to secondary settlement proxy region via env config if available:\n   `kubectl set env deployment/payment-api PAYMENT_PROXY_REGION=us-east-1`\n2. If upstream has recovered but pods hold stale connections, roll deployment:\n   `kubectl rollout restart deployment/payment-api`\n3. Throttle retry amplification until circuit breaker returns to `CLOSED`.\n\n## Validation Steps\n- Confirm circuit breaker state returns to `CLOSED` and `HTTP 502` rate drops below `0.2%`.\n- Verify end-to-end synthetic test payment succeeds within `< 800ms`.\n\n## Rollback Considerations\n- Switching payment proxy regions may increase cross-region latency by 60\u201390ms; revert once primary EU proxy stabilizes.\n\n## Escalation Conditions\n- Escalate to Payments Operations & Vendor Support if both primary and secondary settlement gateways return 5xx for > 5 minutes.\n",
+  },
+  {
+    id: 8,
+    code: "RB-008",
+    title: "[Synthetic] CoreDNS Resolution Timeout & Conntrack Exhaustion",
+    service_name: "api-gateway",
+    category: "networking",
+    environment: "production",
+    is_synthetic: true,
+    content: "> **Synthetic Demo Runbook** \u2014 Fictional operational procedure for SentinelOps evaluation.\n\n## Symptoms\n- Service logs report `Temporary failure in name resolution` or `i/o timeout` querying `*.svc.cluster.local:53`.\n- `api-gateway` upstream proxy errors (`503/504`) across unrelated backend services simultaneously.\n- `coredns` pods show high UDP drop rates or `nf_conntrack: table full, dropping packet` on worker nodes.\n\n## Possible Causes\n1. `ndots:5` search-path amplification causing 4\u20135x excessive DNS queries per external hostname lookup.\n2. CoreDNS replica count insufficient for cluster QPS spike.\n3. Linux `nf_conntrack_max` table exhaustion on nodes handling high-churn short-lived connections.\n\n## Diagnostic Steps\n1. Check CoreDNS pod CPU, memory, and `coredns_dns_responses_total{rcode=\"SERVFAIL\"}` metrics.\n2. Run `dig @kube-dns.kube-system.svc.cluster.local checkout-api.default.svc.cluster.local` from a debug pod.\n3. Check node `conntrack` utilization (`node_nf_conntrack_entries / node_nf_conntrack_entries_limit`).\n\n## Remediation Conditions\n- Scale `coredns` / `api-gateway` when DNS QPS exceeds capacity and nodes have CPU headroom.\n- Do not restart all `coredns` pods simultaneously; use rolling scale-out first.\n\n## Remediation Steps\n1. Scale CoreDNS horizontally (or `api-gateway` if gateway worker pool is impacted):\n   `kubectl scale deployment/coredns -n kube-system --replicas=6`\n2. Enable NodeLocal DNSCache or set `options ndots:2` in pod `dnsConfig` for chatty workloads.\n3. Increase `net.netfilter.nf_conntrack_max` on affected node pools.\n\n## Validation Steps\n- Verify DNS lookup latency p99 drops below `5ms` and `SERVFAIL` / `i/o timeout` errors cease.\n- Confirm `nf_conntrack` usage stays below `70%` of limit.\n\n## Rollback Considerations\n- Scaling CoreDNS down should be done gradually after QPS returns to normal.\n\n## Escalation Conditions\n- Escalate to Cloud Infrastructure / Kubernetes Platform Team if VPC upstream DNS (`169.254.169.253`) is throttling cluster egress.\n",
+  },
+  {
+    id: 9,
+    code: "RB-009",
+    title: "[Synthetic] PostgreSQL Replication Lag & Stale Read Mitigation",
+    service_name: "catalog-service",
+    category: "database",
+    environment: "production",
+    is_synthetic: true,
+    content: "> **Synthetic Demo Runbook** \u2014 Fictional operational procedure for SentinelOps evaluation.\n\n## Symptoms\n- `catalog-service` users observe stale product prices or missing newly created items immediately after writes.\n- Monitoring alerts on `pg_replication_lag_seconds > 30` on read replicas (`catalog-db-ro`).\n- Replica logs show `canceling statement due to conflict with recovery` (`SQLSTATE 40001`).\n\n## Possible Causes\n1. Heavy analytical `SELECT` query on the read replica blocking WAL replay (`hot_standby_feedback` / lock conflict).\n2. Large bulk write / `VACUUM FULL` on primary generating WAL faster than replica network/IOPS can apply.\n3. Replica disk I/O saturation delaying WAL apply.\n\n## Diagnostic Steps\n1. Measure lag on primary:\n   `SELECT client_addr, state, replay_lag FROM pg_stat_replication;`\n2. Check long-running queries on the replica:\n   `SELECT pid, now() - query_start AS duration, left(query, 80) FROM pg_stat_activity WHERE state = 'active' ORDER BY duration DESC;`\n\n## Remediation Conditions\n- Route critical read-after-write traffic back to primary only if primary CPU is below `65%`.\n- Terminate analytical queries on the replica only if they are blocking WAL replay > 30s.\n\n## Remediation Steps\n1. Temporarily disable read-replica routing for `catalog-service` via env var:\n   `kubectl set env deployment/catalog-service READ_REPLICA_ENABLED=false`\n2. Cancel conflicting long-running analytical queries on the replica (`SELECT pg_cancel_backend(pid) ...`).\n3. Tune `max_standby_streaming_delay = '30s'` on the replica.\n\n## Validation Steps\n- Confirm `replay_lag` drops below `1s` on `pg_stat_replication`.\n- Verify read-after-write consistency checks pass in `catalog-service`.\n\n## Rollback Considerations\n- Re-enable `READ_REPLICA_ENABLED=true` once `replay_lag < 1s` so primary read load does not remain elevated.\n\n## Escalation Conditions\n- Escalate to DBRE if WAL segments are being recycled before replica consumption (requiring replica rebuild).\n",
+  },
+  {
+    id: 10,
+    code: "RB-010",
+    title: "[Synthetic] RabbitMQ Dead-Letter Queue Overflow & Channel Blocked",
+    service_name: "notification-worker",
+    category: "messaging",
+    environment: "staging",
+    is_synthetic: true,
+    content: "> **Synthetic Demo Runbook** \u2014 Fictional operational procedure for SentinelOps evaluation.\n\n## Symptoms\n- `notification-worker` logs `pika.exceptions.ChannelClosedByBroker: (406, 'PRECONDITION_FAILED')` or broker `resource_alarm: memory/disk`.\n- Dead-letter queue `notifications.dlq` exceeds `100,000` messages; publishers blocked on AMQP flow control.\n- Email/push notifications delayed or dropped in staging/production.\n\n## Possible Causes\n1. Downstream SMTP/push provider outage causing all messages to nack and flood the DLQ.\n2. Unbounded `prefetch_count` causing workers to hold thousands of unacked messages in memory.\n3. RabbitMQ disk watermark (`disk_free_limit`) breached due to unconsumed DLQ growth.\n\n## Diagnostic Steps\n1. Check broker alarms and queue depths: `rabbitmqctl list_queues name messages messages_unacknowledged`.\n2. Inspect `notification-worker` logs for downstream SMTP 4xx/5xx errors.\n\n## Remediation Conditions\n- Scale `notification-worker` only when downstream SMTP provider is healthy and queue backlog is drainable.\n- Update `RABBITMQ_PREFETCH_COUNT` if workers are crashing from unacked message memory pressure.\n\n## Remediation Steps\n1. Lower `RABBITMQ_PREFETCH_COUNT` to `20` to prevent worker memory bloat:\n   `kubectl set env deployment/notification-worker RABBITMQ_PREFETCH_COUNT=20`\n2. Scale consumers once downstream provider recovers:\n   `kubectl scale deployment/notification-worker --replicas=4`\n3. Shovel recoverable messages from `notifications.dlq` back to primary exchange after fix.\n\n## Validation Steps\n- Confirm RabbitMQ `memory`/`disk` alarms clear and publishers resume normal throughput.\n- Verify `messages_unacknowledged` stabilizes near `replicas * prefetch_count`.\n\n## Rollback Considerations\n- Do not purge `notifications.dlq` unless messages are confirmed expired or duplicated; archive to object storage first.\n\n## Escalation Conditions\n- Escalate to Messaging SRE if RabbitMQ cluster partitions or disk free space drops below `5%`.\n",
+  },
+  {
+    id: 11,
+    code: "RB-011",
+    title: "[Synthetic] gRPC DeadlineExceeded & Worker Thread Starvation",
+    service_name: "checkout-api",
+    category: "compute",
+    environment: "production",
+    is_synthetic: true,
+    content: "> **Synthetic Demo Runbook** \u2014 Fictional operational procedure for SentinelOps evaluation.\n\n## Symptoms\n- `io.grpc.StatusRuntimeException: DEADLINE_EXCEEDED: deadline exceeded after 2000ms` between `api-gateway` and `checkout-api`.\n- `checkout-api` pods show saturated gRPC server executor threads (`active_threads == max_threads`) while DB pool is healthy.\n- CPU throttling (`cfs_throttled_periods_total`) spikes on `checkout-api` containers.\n\n## Possible Causes\n1. Synchronous blocking I/O executed on gRPC event-loop / Netty worker threads.\n2. Container CPU limit throttling causing GC pauses and request queuing past gRPC deadline.\n3. Sudden concurrency surge without horizontal pod autoscaling headroom.\n\n## Diagnostic Steps\n1. Differentiate from DB pool exhaustion: verify `hikaricp_connections_active < max_pool_size`.\n2. Capture thread dump (`jstack` / `py-spy`) to check for blocked event-loop threads.\n3. Check Kubernetes CPU throttling metrics on `checkout-api`.\n\n## Remediation Conditions\n- Scale `checkout-api` horizontally when CPU throttling or thread saturation is traffic-induced and downstream DB has capacity.\n\n## Remediation Steps\n1. Scale `checkout-api` replicas to relieve per-pod thread contention:\n   `kubectl scale deployment/checkout-api --replicas=8`\n2. If pods are deadlocked on a bad thread pool, perform a rolling restart:\n   `kubectl rollout restart deployment/checkout-api`\n3. Move blocking calls off the gRPC event loop onto a bounded worker executor.\n\n## Validation Steps\n- Verify `DEADLINE_EXCEEDED` error rate drops below `0.1%` and gRPC p99 latency returns below `300ms`.\n\n## Rollback Considerations\n- Monitor `checkout_db` connection count after scaling `checkout-api` replicas to avoid triggering DB pool exhaustion.\n\n## Escalation Conditions\n- Escalate to Service Owners if thread dumps show a mutex deadlock in application code.\n",
+  },
+  {
+    id: 12,
+    code: "RB-012",
+    title: "[Synthetic] Object Storage 403 SignatureDoesNotMatch & IAM Token Expiry",
+    service_name: "media-uploader",
+    category: "security",
+    environment: "production",
+    is_synthetic: true,
+    content: "> **Synthetic Demo Runbook** \u2014 Fictional operational procedure for SentinelOps evaluation.\n\n## Symptoms\n- `media-uploader` fails uploads with `botocore.exceptions.ClientError: An error occurred (403) SignatureDoesNotMatch` or `ExpiredToken`.\n- All user avatar and receipt image uploads return `HTTP 502/500`.\n- Errors occur across all pods or on specific nodes with clock skew / stale STS credentials.\n\n## Possible Causes\n1. IAM / Workload Identity STS token expired and SDK credential provider failed to refresh.\n2. System clock skew (`> 5 minutes`) on worker node invalidating AWS SigV4 request timestamps.\n3. S3 bucket policy or KMS key policy updated, revoking `s3:PutObject` / `kms:GenerateDataKey` for the service role.\n\n## Diagnostic Steps\n1. Check pod system clock vs NTP: `kubectl exec deploy/media-uploader -- date -u`.\n2. Verify IAM role/token env vars (`AWS_ROLE_ARN`, `AWS_WEB_IDENTITY_TOKEN_FILE`) inside pod.\n3. Check CloudTrail / audit logs for `AccessDenied` on `kms:GenerateDataKey` or `s3:PutObject`.\n\n## Remediation Conditions\n- Restart `media-uploader` pods if STS web-identity token file was rotated and the SDK cached expired credentials.\n- Update `AWS_REGION` / `S3_ENDPOINT_URL` env var if misconfigured after a deployment.\n\n## Remediation Steps\n1. Roll pods to force fresh STS token acquisition:\n   `kubectl rollout restart deployment/media-uploader`\n2. If `S3_BUCKET` or `AWS_REGION` env var is wrong, patch it via `kubectl set env deployment/media-uploader ...`.\n3. Re-sync NTP/chrony on skewed worker nodes if clock drift > 60s is detected.\n\n## Validation Steps\n- Upload a synthetic health-check object to the target bucket and confirm `HTTP 200` + `ETag` returned.\n- Verify `403 SignatureDoesNotMatch` / `ExpiredToken` errors stop in logs.\n\n## Rollback Considerations\n- Never embed static long-lived IAM access keys in deployment env vars as a workaround; restore Workload Identity / IRSA bindings.\n\n## Escalation Conditions\n- Escalate to Cloud Security / IAM Team if bucket or KMS key policies were modified unexpectedly.\n",
   },
 ];

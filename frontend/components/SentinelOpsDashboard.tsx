@@ -145,15 +145,19 @@ export function SentinelOpsDashboard() {
   const [customModalOpen, setCustomModalOpen] = useState(false);
   const [customLogsInput, setCustomLogsInput] = useState('');
   const [customServiceInput, setCustomServiceInput] = useState('');
-  const [submittingAction, setSubmittingAction] = useState<
-    'approve' | 'reject' | null
-  >(null);
+  const [submittingByIncident, setSubmittingByIncident] = useState<
+    Record<string, 'approve' | 'reject'>
+  >({});
+  const [approvalErrorByIncident, setApprovalErrorByIncident] = useState<
+    Record<string, string>
+  >({});
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
   const clientRef = useRef<IncidentCopilotClient | null>(null);
   const initialApiBaseRef = useRef(apiBaseUrl);
   const hydratedIdsRef = useRef<Set<string>>(new Set());
+  const inFlightDecisionsRef = useRef<Set<string>>(new Set());
   const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
     new Map()
   );
@@ -262,7 +266,19 @@ export function SentinelOpsDashboard() {
           event.type === 'incident_resolved' ||
           event.type === 'incident_rejected'
         ) {
-          setSubmittingAction(null);
+          inFlightDecisionsRef.current.delete(event.incidentId);
+          setSubmittingByIncident((prev) => {
+            if (!(event.incidentId in prev)) return prev;
+            const next = { ...prev };
+            delete next[event.incidentId];
+            return next;
+          });
+          setApprovalErrorByIncident((prev) => {
+            if (!(event.incidentId in prev)) return prev;
+            const next = { ...prev };
+            delete next[event.incidentId];
+            return next;
+          });
         }
       },
       onStatusChange: (status, detail) => {
@@ -273,7 +289,6 @@ export function SentinelOpsDashboard() {
         pushToast(notification);
         if (notification.variant === 'error') {
           setIsTriggering(null);
-          setSubmittingAction(null);
         }
       },
       onSlowRequest: (isSlow) => {
@@ -366,9 +381,16 @@ export function SentinelOpsDashboard() {
       editedCommand?: string
     ) => {
       const client = clientRef.current;
-      if (!client) return;
+      if (!client || inFlightDecisionsRef.current.has(incidentId)) return;
 
-      setSubmittingAction('approve');
+      inFlightDecisionsRef.current.add(incidentId);
+      setApprovalErrorByIncident((prev) => {
+        if (!(incidentId in prev)) return prev;
+        const next = { ...prev };
+        delete next[incidentId];
+        return next;
+      });
+      setSubmittingByIncident((prev) => ({ ...prev, [incidentId]: 'approve' }));
       try {
         await client.submitHumanDecision(
           incidentId,
@@ -377,8 +399,18 @@ export function SentinelOpsDashboard() {
           feedback,
           editedCommand
         );
-      } catch {
-        setSubmittingAction(null);
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Approval request failed';
+        setApprovalErrorByIncident((prev) => ({ ...prev, [incidentId]: message }));
+      } finally {
+        inFlightDecisionsRef.current.delete(incidentId);
+        setSubmittingByIncident((prev) => {
+          if (!(incidentId in prev)) return prev;
+          const next = { ...prev };
+          delete next[incidentId];
+          return next;
+        });
       }
     },
     []
@@ -387,9 +419,16 @@ export function SentinelOpsDashboard() {
   const handleReject = useCallback(
     async (incidentId: string, threadId: string, feedback: string) => {
       const client = clientRef.current;
-      if (!client) return;
+      if (!client || inFlightDecisionsRef.current.has(incidentId)) return;
 
-      setSubmittingAction('reject');
+      inFlightDecisionsRef.current.add(incidentId);
+      setApprovalErrorByIncident((prev) => {
+        if (!(incidentId in prev)) return prev;
+        const next = { ...prev };
+        delete next[incidentId];
+        return next;
+      });
+      setSubmittingByIncident((prev) => ({ ...prev, [incidentId]: 'reject' }));
       try {
         await client.submitHumanDecision(
           incidentId,
@@ -397,8 +436,18 @@ export function SentinelOpsDashboard() {
           'REJECTED',
           feedback
         );
-      } catch {
-        setSubmittingAction(null);
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Rejection request failed';
+        setApprovalErrorByIncident((prev) => ({ ...prev, [incidentId]: message }));
+      } finally {
+        inFlightDecisionsRef.current.delete(incidentId);
+        setSubmittingByIncident((prev) => {
+          if (!(incidentId in prev)) return prev;
+          const next = { ...prev };
+          delete next[incidentId];
+          return next;
+        });
       }
     },
     []
@@ -557,7 +606,12 @@ export function SentinelOpsDashboard() {
                   <IncidentBrief
                     key={selectedIncident.id}
                     incident={selectedIncident}
-                    submittingAction={submittingAction}
+                    submittingAction={
+                      submittingByIncident[selectedIncident.id] ?? null
+                    }
+                    approvalError={
+                      approvalErrorByIncident[selectedIncident.id] ?? null
+                    }
                     onApprove={handleApprove}
                     onReject={handleReject}
                   />

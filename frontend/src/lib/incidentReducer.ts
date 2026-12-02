@@ -4,7 +4,9 @@ import {
 } from '@/src/data/mockIncidents';
 import type {
   AgentNodeId,
+  ApprovalLifecycleState,
   ExecutionOutcome,
+  ExtractedLogEvidence,
   IncidentRecord,
   IncidentStatus,
   IncidentWsEvent,
@@ -111,6 +113,15 @@ export function applyIncidentEvent(
             rewrittenQuery: event.rewrittenQuery,
           };
 
+          const isDuplicateAttempt = node.attempts.some(
+            (a) =>
+              a.attempt === event.attempt &&
+              a.completedAt === event.timestamp
+          );
+          if (isDuplicateAttempt) {
+            return node;
+          }
+
           return {
             ...node,
             status: 'completed',
@@ -131,6 +142,8 @@ export function applyIncidentEvent(
     case 'node_failed': {
       return {
         ...incident,
+        status: 'failed',
+        approvalError: event.summary,
         nodes: incident.nodes.map((node) =>
           node.id === event.nodeId
             ? {
@@ -160,6 +173,33 @@ export function applyIncidentEvent(
       const logParserPayload = asRecord(
         incident.nodes.find((n) => n.id === 'log_parser')?.payload
       );
+      const parsedErrObj = asRecord(logParserPayload.parsed_error);
+      const criticPayload = asRecord(
+        incident.nodes.find((n) => n.id === 'root_cause_critic')?.payload
+      );
+      const criticRca = asRecord(criticPayload.root_cause_analysis);
+      const rawCitedIds = Array.isArray(criticRca.cited_runbook_ids)
+        ? criticRca.cited_runbook_ids.map((id) => String(id))
+        : [];
+      const fallbackExtracted: ExtractedLogEvidence | null =
+        Object.keys(parsedErrObj).length > 0
+          ? {
+              serviceName: asString(parsedErrObj.service_name) || undefined,
+              errorType: asString(parsedErrObj.error_type) || undefined,
+              stackTraceSummary:
+                asString(parsedErrObj.stack_trace_summary) || undefined,
+              searchQuery: asString(parsedErrObj.search_query) || undefined,
+              incidentCategory:
+                asString(parsedErrObj.incident_category) || undefined,
+              environment: asString(parsedErrObj.environment) || undefined,
+            }
+          : null;
+      const ragNode = incident.nodes.find((n) => n.id === 'runbook_rag');
+      const ragSnippets = ragNode?.runbookSnippets ?? [];
+      const briefRetrieved =
+        event.brief.retrievedRunbooks && event.brief.retrievedRunbooks.length > 0
+          ? event.brief.retrievedRunbooks
+          : ragSnippets;
       const rawNodeEvidence = Array.isArray(logParserPayload.injection_evidence)
         ? logParserPayload.injection_evidence
             .map((item) => {
@@ -177,6 +217,20 @@ export function applyIncidentEvent(
         : [];
       const mergedBrief: RootCauseBrief = {
         ...event.brief,
+        extractedLogEvidence:
+          event.brief.extractedLogEvidence ?? fallbackExtracted,
+        citedRunbookIds:
+          event.brief.citedRunbookIds && event.brief.citedRunbookIds.length > 0
+            ? event.brief.citedRunbookIds
+            : rawCitedIds,
+        retrievedRunbooks: briefRetrieved,
+        noRelevantRunbooks:
+          event.brief.noRelevantRunbooks ??
+          (briefRetrieved.length > 0
+            ? !briefRetrieved.some(
+                (s) => s.meetsThreshold !== false && s.similarityScore >= 0.65
+              )
+            : false),
         injectionDetected:
           event.brief.injectionDetected ??
           Boolean(logParserPayload.injection_detected),
@@ -185,6 +239,16 @@ export function applyIncidentEvent(
           event.brief.injectionEvidence.length > 0
             ? event.brief.injectionEvidence
             : rawNodeEvidence,
+        secretsRedacted:
+          event.brief.secretsRedacted ??
+          Boolean(logParserPayload.secrets_redacted),
+        redactedSecretTypes:
+          event.brief.redactedSecretTypes &&
+          event.brief.redactedSecretTypes.length > 0
+            ? event.brief.redactedSecretTypes
+            : Array.isArray(logParserPayload.redacted_secret_types)
+              ? logParserPayload.redacted_secret_types.map((t) => String(t))
+              : [],
       };
       return {
         ...incident,
@@ -295,23 +359,47 @@ function normalizeRunbookSnippet(
       title: 'Retrieved Runbook Snippet',
       service: 'production',
       similarityScore: 0.9,
+      meetsThreshold: true,
       section: 'Matched Section',
       excerpt: raw,
     };
   }
   const obj = asRecord(raw);
   const excerpt = asString(
-    obj.excerpt ?? obj.content ?? obj.text ?? obj.snippet
+    obj.supporting_passage ?? obj.excerpt ?? obj.content ?? obj.text ?? obj.snippet
   );
   if (!excerpt && !asString(obj.title)) return null;
+  const similarityScore = asNumber(
+    obj.similarityScore ?? obj.similarity_score ?? obj.score,
+    0.9
+  );
+  const cosineDistance =
+    typeof obj.cosine_distance === 'number'
+      ? obj.cosine_distance
+      : typeof obj.cosineDistance === 'number'
+        ? obj.cosineDistance
+        : undefined;
+  const meetsThreshold =
+    typeof obj.meets_threshold === 'boolean'
+      ? obj.meets_threshold
+      : typeof obj.meetsThreshold === 'boolean'
+        ? obj.meetsThreshold
+        : similarityScore >= 0.65;
   return {
     id: asString(obj.id ?? obj.runbook_id, `RB-${String(index + 1).padStart(3, '0')}`),
     title: asString(obj.title ?? obj.name, 'Operational Runbook'),
     service: asString(obj.service ?? obj.service_name, 'production'),
-    similarityScore: asNumber(
-      obj.similarityScore ?? obj.similarity_score ?? obj.score,
-      0.9
-    ),
+    similarityScore,
+    cosineDistance,
+    meetsThreshold,
+    category: asString(obj.category) || undefined,
+    environment: asString(obj.environment) || undefined,
+    isSynthetic:
+      typeof obj.is_synthetic === 'boolean'
+        ? obj.is_synthetic
+        : typeof obj.isSynthetic === 'boolean'
+          ? obj.isSynthetic
+          : undefined,
     section: asString(obj.section, 'Matched Excerpt'),
     excerpt: excerpt || asString(obj.title),
   };
@@ -390,6 +478,45 @@ export function extractBriefFromPayload(
     })
     .filter((x): x is InjectionEvidenceItem => x !== null);
 
+  const noRelevantRunbooks =
+    typeof payload.no_relevant_runbooks === 'boolean'
+      ? payload.no_relevant_runbooks
+      : typeof payload.noRelevantRunbooks === 'boolean'
+        ? payload.noRelevantRunbooks
+        : snippets.length > 0
+          ? !snippets.some(
+              (s) => s.meetsThreshold !== false && s.similarityScore >= 0.65
+            )
+          : false;
+
+  const citedCandidate =
+    snippets.find((s) => s.meetsThreshold !== false && s.similarityScore >= 0.65) ??
+    (noRelevantRunbooks ? null : snippets[0] ?? null);
+
+  const extractedRaw = asRecord(payload.extracted_log_evidence);
+  const extractedLogEvidence: ExtractedLogEvidence | null =
+    Object.keys(extractedRaw).length > 0
+      ? {
+          serviceName: asString(extractedRaw.service_name) || undefined,
+          errorType: asString(extractedRaw.error_type) || undefined,
+          stackTraceSummary:
+            asString(extractedRaw.stack_trace_summary) || undefined,
+          searchQuery: asString(extractedRaw.search_query) || undefined,
+          incidentCategory:
+            asString(extractedRaw.incident_category) || undefined,
+          environment: asString(extractedRaw.environment) || undefined,
+        }
+      : null;
+
+  const citedRunbookIds = Array.isArray(payload.cited_runbook_ids)
+    ? payload.cited_runbook_ids.map((id) => String(id))
+    : [];
+  const targetService = asString(payload.target_service) || undefined;
+  const actionParameters =
+    payload.parameters && typeof payload.parameters === 'object'
+      ? (payload.parameters as Record<string, unknown>)
+      : undefined;
+
   return {
     headline: asString(
       payload.headline ??
@@ -410,12 +537,22 @@ export function extractBriefFromPayload(
       payload.exception_type ?? payload.error_type,
       'ProductionException'
     ),
+    extractedLogEvidence,
     confidenceScore: normalizedConfidence,
     citationVerified,
+    citedRunbookIds,
     actionType,
+    targetService,
+    actionParameters,
     injectionDetected,
     injectionEvidence,
-    citedRunbook: snippets[0] ?? null,
+    secretsRedacted: Boolean(payload.secrets_redacted),
+    redactedSecretTypes: Array.isArray(payload.redacted_secret_types)
+      ? payload.redacted_secret_types.map((t) => String(t))
+      : [],
+    citedRunbook: citedCandidate,
+    retrievedRunbooks: snippets,
+    noRelevantRunbooks,
     relatedCommit: commits[0] ?? null,
     proposedAction: asString(
       payload.proposed_action ?? payload.proposed_fix,
@@ -462,6 +599,36 @@ export function translateLiveWsFrame(
         incidentId,
         nodeId,
         attempt: nextAttempt,
+        timestamp,
+      },
+    ];
+  }
+
+  if (frame.status === 'rejected') {
+    const remObj = asRecord(payload.remediation_result ?? payload);
+    const actionObj = asRecord(remObj.action ?? payload.action);
+    return [
+      {
+        type: 'incident_rejected',
+        incidentId,
+        outcome: {
+          decision: 'REJECTED',
+          decidedAt: timestamp,
+          feedback: asString(payload.feedback ?? remObj.feedback),
+          actionType:
+            asString(actionObj.action_type ?? payload.action_type) || undefined,
+          executedCommand:
+            asString(actionObj.preview_command ?? payload.preview_command) ||
+            undefined,
+          resultSummary: asString(
+            remObj.summary ?? payload.summary,
+            'Rejected by operator — incident escalated to senior on-call.'
+          ),
+          ticketId: asString(
+            remObj.ticket_id ?? payload.ticket_id,
+            formatShortIncidentId(incidentId)
+          ),
+        },
         timestamp,
       },
     ];
@@ -624,7 +791,57 @@ function normalizeStatus(rawStatus: unknown): IncidentStatus {
   if (s === 'rejected') {
     return 'rejected';
   }
+  if (s === 'failed') {
+    return 'failed';
+  }
   return 'investigating';
+}
+
+export function deriveApprovalState(
+  incident: IncidentRecord,
+  submittingAction: 'approve' | 'reject' | null = null,
+  approvalError: string | null = null
+): ApprovalLifecycleState | null {
+  if (incident.status === 'failed' || approvalError || incident.approvalError) {
+    return 'failed';
+  }
+  if (incident.status === 'resolved') {
+    return 'completed';
+  }
+  if (incident.status === 'rejected' || incident.status === 'escalated') {
+    return 'rejected';
+  }
+  if (incident.status === 'waiting_approval') {
+    const execNode = incident.nodes.find((n) => n.id === 'execute_remediation');
+    if (submittingAction === 'approve' || execNode?.status === 'running') {
+      return 'executing';
+    }
+    if (submittingAction === 'reject') {
+      return 'rejected';
+    }
+    return 'waiting_approval';
+  }
+  if (incident.humanDecision === 'APPROVED') {
+    return 'approved';
+  }
+  return null;
+}
+
+export function formatApprovalStateLabel(state: ApprovalLifecycleState): string {
+  switch (state) {
+    case 'waiting_approval':
+      return 'Waiting for approval';
+    case 'approved':
+      return 'Approved';
+    case 'rejected':
+      return 'Rejected';
+    case 'executing':
+      return 'Executing';
+    case 'completed':
+      return 'Completed';
+    case 'failed':
+      return 'Failed';
+  }
 }
 
 function normalizeSeverity(rawSeverity: unknown): Severity {
@@ -935,6 +1152,8 @@ export function formatIncidentStatusLabel(
       return 'Escalated';
     case 'rejected':
       return 'Rejected';
+    case 'failed':
+      return 'Failed';
   }
 }
 

@@ -5,16 +5,15 @@ import {
   buildPostMortemMarkdown,
   computeTotalLatencyMs,
   createIncidentFromScenario,
+  deriveApprovalState,
   filterIncidents,
+  formatApprovalStateLabel,
   formatShortIncidentId,
   hasSelfCorrectionRetry,
   normalizeBackendIncident,
   translateLiveWsFrame,
 } from './incidentReducer';
-import {
-  SEEDED_INCIDENTS,
-  SIMULATION_SCENARIOS,
-} from '../data/mockIncidents';
+import { SIMULATION_SCENARIOS } from '../data/mockIncidents';
 import {
   deriveWsBase,
   IncidentCopilotClient,
@@ -203,7 +202,17 @@ test('normalizeBackendIncident converts FastAPI snake_case DTO into IncidentReco
 
 test('filterIncidents partitions active vs resolved/rejected correctly', () => {
   const activeInc = createIncidentFromScenario('INC-9100', SIMULATION_SCENARIOS[1]);
-  const combined = [activeInc, ...SEEDED_INCIDENTS];
+  const resolvedInc: IncidentRecord = {
+    ...createIncidentFromScenario('INC-9101', SIMULATION_SCENARIOS[0]),
+    status: 'resolved',
+    resolvedAt: '2026-11-29T15:05:00Z',
+  };
+  const rejectedInc: IncidentRecord = {
+    ...createIncidentFromScenario('INC-9102', SIMULATION_SCENARIOS[2]),
+    status: 'rejected',
+    resolvedAt: '2026-11-29T15:06:00Z',
+  };
+  const combined = [activeInc, resolvedInc, rejectedInc];
 
   assert.equal(filterIncidents(combined, 'all').length, 3);
   assert.equal(filterIncidents(combined, 'active').length, 1);
@@ -211,10 +220,52 @@ test('filterIncidents partitions active vs resolved/rejected correctly', () => {
 });
 
 test('buildPostMortemMarkdown includes root cause, confidence, commit, and outcome', () => {
-  const md = buildPostMortemMarkdown(SEEDED_INCIDENTS[0]);
+  const base = createIncidentFromScenario('INC-2407', SIMULATION_SCENARIOS[0]);
+  const completed: IncidentRecord = {
+    ...base,
+    status: 'resolved',
+    resolvedAt: '2026-11-29T11:44:58Z',
+    humanDecision: 'APPROVED',
+    brief: {
+      headline: 'DB connection pool exhausted',
+      summary: 'Idle transactions pinned HikariPool.',
+      affectedModule: 'checkout-api',
+      exceptionType: 'TimeoutError',
+      confidenceScore: 0.93,
+      citedRunbook: {
+        id: 'RB-001',
+        title: 'DB Connection Pool Exhaustion Recovery',
+        service: 'checkout-api',
+        similarityScore: 0.93,
+        section: 'Symptoms',
+        excerpt: 'Active connections pinned at max_pool_size.',
+      },
+      relatedCommit: {
+        hash: 'c38d10e',
+        service: 'checkout-api',
+        author: 'sre@sentinelops.io',
+        committedAt: '2026-11-29T11:00:00Z',
+        message: 'feat: add checkout transaction',
+        diffSummary: 'orders.py (+12/-2)',
+      },
+      proposedAction: 'Terminate idle transactions',
+      proposedCommand: 'SELECT pg_terminate_backend(pid);',
+      riskAssessment: 'LOW',
+      checkpointId: 'thr_2407',
+    },
+    outcome: {
+      decision: 'APPROVED',
+      decidedAt: '2026-11-29T11:44:58Z',
+      feedback: 'LGTM',
+      executedCommand: 'SELECT pg_terminate_backend(pid);',
+      resultSummary: 'Pool recovered.',
+      ticketId: 'OPS-4812',
+    },
+  };
+  const md = buildPostMortemMarkdown(completed);
   assert.match(md, /# Incident Post-Mortem: INC-2407/);
   assert.match(md, /Confidence: 93%/);
-  assert.match(md, /RB-031/);
+  assert.match(md, /RB-001/);
   assert.match(md, /#c38d10e/);
   assert.match(md, /OPS-4812/);
 });
@@ -480,4 +531,89 @@ test('normalizeBackendIncident hydrates historical audit_logs, total latency, an
     hydrated.outcome?.executedCommand,
     'kubectl set env deployment/session-service REDIS_MAXMEMORY_POLICY=allkeys-lru'
   );
+});
+
+test('normalizeBackendIncident preserves retrievedRunbooks, supporting_passage, and noRelevantRunbooks', () => {
+  const lowMatch = normalizeBackendIncident({
+    id: 'e1e2e3e4-5678-4abc-9def-1234567890ab',
+    thread_id: 'thread_e1e2e3e4',
+    service_name: 'ml-inference-gpu',
+    severity: 'SEV1',
+    status: 'AWAITING_APPROVAL',
+    raw_log: 'CUDA out of memory',
+    root_cause: 'No matching runbook found for GPU OOM.',
+    confidence_score: 0.45,
+    citation_verified: false,
+    no_relevant_runbooks: true,
+    retrieved_runbooks: [
+      {
+        id: 'RB-006',
+        title: '[Synthetic] Kubernetes Pod CrashLoopBackOff & OOMKilled Triage',
+        service_name: 'inventory-service',
+        category: 'compute',
+        environment: 'production',
+        is_synthetic: true,
+        section: 'Symptoms',
+        supporting_passage: 'Memory cgroup out of memory: Killed process',
+        cosine_distance: 0.58,
+        similarity_score: 0.42,
+        meets_threshold: false,
+      },
+    ],
+  });
+
+  assert.equal(lowMatch.brief?.noRelevantRunbooks, true);
+  assert.equal(lowMatch.brief?.citedRunbook, null);
+  assert.equal(lowMatch.brief?.retrievedRunbooks?.length, 1);
+  assert.equal(lowMatch.brief?.retrievedRunbooks?.[0].meetsThreshold, false);
+  assert.equal(
+    lowMatch.brief?.retrievedRunbooks?.[0].excerpt,
+    'Memory cgroup out of memory: Killed process'
+  );
+  assert.equal(lowMatch.brief?.retrievedRunbooks?.[0].cosineDistance, 0.58);
+});
+
+test('deriveApprovalState covers waiting_approval, executing, completed, rejected, approved, and failed', () => {
+  const base = createIncidentFromScenario(
+    'INC-7001',
+    SIMULATION_SCENARIOS[0],
+    '2026-12-01T10:00:00Z',
+    'thr_7001'
+  );
+  const waiting: IncidentRecord = { ...base, status: 'waiting_approval' };
+  assert.equal(deriveApprovalState(waiting, null, null), 'waiting_approval');
+  assert.equal(formatApprovalStateLabel('waiting_approval'), 'Waiting for approval');
+
+  assert.equal(deriveApprovalState(waiting, 'approve', null), 'executing');
+  assert.equal(formatApprovalStateLabel('executing'), 'Executing');
+
+  assert.equal(deriveApprovalState(waiting, 'reject', null), 'rejected');
+  assert.equal(deriveApprovalState(waiting, null, 'HTTP 409'), 'failed');
+
+  assert.equal(
+    deriveApprovalState({ ...base, status: 'resolved', humanDecision: 'APPROVED' }, null, null),
+    'completed'
+  );
+  assert.equal(
+    deriveApprovalState({ ...base, status: 'investigating', humanDecision: 'APPROVED' }, null, null),
+    'approved'
+  );
+  assert.equal(
+    deriveApprovalState({ ...base, status: 'failed' }, null, null),
+    'failed'
+  );
+
+  const rejEvents = translateLiveWsFrame(
+    'INC-7001',
+    {
+      node: 'execute_remediation',
+      status: 'rejected',
+      payload: { ticket_id: 'INC-7001', summary: 'Rejected by operator' },
+      latency_ms: 12,
+      timestamp: '2026-12-01T10:01:00Z',
+    },
+    {},
+    'thr_7001'
+  );
+  assert.equal(rejEvents[0].type, 'incident_rejected');
 });

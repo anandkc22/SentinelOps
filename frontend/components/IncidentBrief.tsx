@@ -5,6 +5,8 @@ import { Check, Copy, Download, Loader2, ShieldAlert } from 'lucide-react';
 import { NODE_DEFINITIONS } from '@/src/data/mockIncidents';
 import {
   buildPostMortemMarkdown,
+  deriveApprovalState,
+  formatApprovalStateLabel,
   formatShortIncidentId,
 } from '@/src/lib/incidentReducer';
 import type {
@@ -15,6 +17,7 @@ import type {
 interface IncidentBriefProps {
   incident: IncidentRecord;
   submittingAction: 'approve' | 'reject' | null;
+  approvalError?: string | null;
   onApprove: (
     incidentId: string,
     threadId: string,
@@ -60,10 +63,16 @@ function renderInlineCode(text: string): React.ReactNode {
 export function IncidentBrief({
   incident,
   submittingAction,
+  approvalError = null,
   onApprove,
   onReject,
 }: IncidentBriefProps) {
   const isSubmittingDecision = submittingAction !== null;
+  const approvalState = deriveApprovalState(
+    incident,
+    submittingAction,
+    approvalError
+  );
   const [feedback, setFeedback] = useState('');
   const [editingCommand, setEditingCommand] = useState(false);
   const [customCommand, setCustomCommand] = useState<string | null>(null);
@@ -171,7 +180,22 @@ export function IncidentBrief({
       {/* Scrollable Editorial Brief Body */}
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-8">
         {!incident.brief ? (
-          <div className="space-y-5" data-testid="brief-loading-state">
+          incident.status === 'failed' ? (
+            <div
+              role="alert"
+              data-testid="brief-failed-state"
+              className="rounded-[10px] border border-[var(--status-danger)]/40 bg-[var(--status-danger-soft)] p-4"
+            >
+              <div className="text-[14px] font-semibold text-[var(--status-danger)]">
+                Investigation pipeline failed
+              </div>
+              <p className="mt-1.5 text-[13px] leading-[1.55] text-[var(--ink-primary)]">
+                {incident.approvalError ||
+                  'An unexpected error occurred during automated triage. Inspect the execution trace for details.'}
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-5" data-testid="brief-loading-state">
             <div className="flex items-center gap-2.5 text-[13px] text-[var(--accent)]">
               <Loader2
                 className="h-4 w-4 shrink-0 animate-spin"
@@ -201,8 +225,26 @@ export function IncidentBrief({
               </div>
             </div>
           </div>
+          )
         ) : (
           <div className="max-w-[68ch] space-y-7">
+            {/* Secret Redaction Notice */}
+            {incident.brief.secretsRedacted && (
+              <div
+                role="status"
+                data-testid="secrets-redacted-banner"
+                className="rounded-[8px] border border-[var(--status-warn)]/35 bg-[var(--status-warn-soft)] px-3.5 py-2 text-[12px] text-[var(--ink-primary)]"
+              >
+                <span className="font-medium text-[var(--status-warn)]">
+                  Sensitive credentials redacted:
+                </span>{' '}
+                {(incident.brief.redactedSecretTypes ?? []).length > 0
+                  ? (incident.brief.redactedSecretTypes ?? []).join(', ')
+                  : 'API keys / tokens'}{' '}
+                masked before LLM analysis and audit logging.
+              </div>
+            )}
+
             {/* Prompt Injection Alert Banner */}
             {isInjectionBlocked && (
               <div
@@ -249,7 +291,56 @@ export function IncidentBrief({
               </div>
             )}
 
-            {/* Root Cause Summary */}
+            {/* Layer 1: Extracted Log Evidence */}
+            {incident.brief.extractedLogEvidence && (
+              <section
+                aria-labelledby="extracted-evidence-heading"
+                data-testid="extracted-log-evidence"
+                className="space-y-2 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-page)]/50 p-3.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span
+                    id="extracted-evidence-heading"
+                    className="text-[12px] font-medium text-[var(--ink-muted)]"
+                  >
+                    Extracted log evidence
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-[var(--ink-muted)]">
+                    {incident.brief.extractedLogEvidence.incidentCategory && (
+                      <span>
+                        {incident.brief.extractedLogEvidence.incidentCategory}
+                      </span>
+                    )}
+                    {incident.brief.extractedLogEvidence.environment && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {incident.brief.extractedLogEvidence.environment}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {incident.brief.extractedLogEvidence.stackTraceSummary && (
+                  <p className="text-[13px] leading-[1.55] text-[var(--ink-secondary)]">
+                    {incident.brief.extractedLogEvidence.stackTraceSummary}
+                  </p>
+                )}
+
+                {incident.brief.extractedLogEvidence.searchQuery && (
+                  <div className="font-mono text-[11px] text-[var(--ink-muted)]">
+                    <span className="text-[var(--ink-secondary)]">
+                      Retrieval query:
+                    </span>{' '}
+                    &ldquo;{incident.brief.extractedLogEvidence.searchQuery}
+                    &rdquo;
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* Layer 3 & 4: Model-Generated Assessment & Critic Validation */}
             <section
               aria-labelledby="root-cause-heading"
               style={
@@ -261,6 +352,21 @@ export function IncidentBrief({
               }
               className="choreo-item space-y-3"
             >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[12px] font-medium text-[var(--ink-muted)]">
+                  Model-generated assessment
+                </span>
+                <span className="font-mono text-[11px] text-[var(--ink-muted)]">
+                  {citationStatus === 'verified'
+                    ? 'Critic: citation verified'
+                    : 'Critic: ungrounded / abstained'}
+                  {incident.brief.citedRunbookIds &&
+                  incident.brief.citedRunbookIds.length > 0
+                    ? ` (${incident.brief.citedRunbookIds.join(', ')})`
+                    : ''}
+                </span>
+              </div>
+
               <h3
                 id="root-cause-heading"
                 className="text-[18px] font-medium leading-[1.3] tracking-[-0.015em] text-[var(--ink-primary)]"
@@ -280,20 +386,23 @@ export function IncidentBrief({
                 {renderInlineCode(incident.brief.summary)}
               </p>
 
-              {/* Confidence Gauge with Labeled 70% Gate */}
+              {/* Heuristic Confidence Gauge (explicitly not a calibrated probability) */}
               <div className="pt-2" data-testid="confidence-score-bar">
-                <div className="mb-2 flex items-center justify-between text-[13px]">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[13px]">
                   <span className="text-[var(--ink-secondary)]">
-                    Verification confidence
+                    Critic confidence score{' '}
+                    <span className="text-[11px] text-[var(--ink-muted)]">
+                      (heuristic, not calibrated probability)
+                    </span>
                   </span>
                   <span
                     className={`font-mono font-medium tabular-nums ${getConfidenceTextColor(
                       incident.brief.confidenceScore
                     )}`}
                   >
-                    {confidencePercent}%
+                    {incident.brief.confidenceScore.toFixed(2)} ({confidencePercent}%)
                     <span className="ml-1.5 font-normal text-[var(--ink-muted)]">
-                      (70% threshold)
+                      · gate ≥ 0.70
                     </span>
                   </span>
                 </div>
@@ -328,42 +437,135 @@ export function IncidentBrief({
               </div>
             </section>
 
-            {/* Cited Runbook */}
-            {incident.brief.citedRunbook && (
-              <section
-                style={
-                  {
-                    '--delay': '50ms',
-                    '--dur': '240ms',
-                    '--rise': '5px',
-                  } as React.CSSProperties
-                }
-                className="choreo-item space-y-2 border-t border-[var(--border-hairline)] pt-6"
-              >
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <span className="text-[12px] font-medium text-[var(--ink-muted)]">
-                    Cited runbook
-                  </span>
-                  <span className="font-mono text-[12px] text-[var(--status-ok)] tabular-nums">
-                    {incident.brief.citedRunbook.id} ·{' '}
-                    {Math.round(
-                      incident.brief.citedRunbook.similarityScore * 100
-                    )}
-                    % similarity
-                  </span>
-                </div>
+            {/* Retrieved Runbooks & Relevance */}
+            {(() => {
+              const retrievedRunbooks =
+                incident.brief.retrievedRunbooks &&
+                incident.brief.retrievedRunbooks.length > 0
+                  ? incident.brief.retrievedRunbooks
+                  : incident.brief.citedRunbook
+                    ? [incident.brief.citedRunbook]
+                    : [];
+              const hasRelevantRunbook = retrievedRunbooks.some(
+                (rb) => rb.meetsThreshold !== false && rb.similarityScore >= 0.65
+              );
+              const showNoRelevantNotice = Boolean(
+                !isInjectionBlocked &&
+                  (incident.brief.noRelevantRunbooks ||
+                    (retrievedRunbooks.length > 0 && !hasRelevantRunbook))
+              );
 
-                <div className="text-[14px] font-medium text-[var(--ink-primary)]">
-                  {incident.brief.citedRunbook.title}
-                </div>
-                <div className="text-[12px] text-[var(--ink-muted)]">
-                  {incident.brief.citedRunbook.section}
-                </div>
-                <p className="pt-1 whitespace-pre-line text-[13px] leading-[1.6] text-[var(--ink-secondary)]">
-                  {incident.brief.citedRunbook.excerpt}
-                </p>
-              </section>
-            )}
+              if (!showNoRelevantNotice && retrievedRunbooks.length === 0) {
+                return null;
+              }
+
+              return (
+                <section
+                  style={
+                    {
+                      '--delay': '50ms',
+                      '--dur': '240ms',
+                      '--rise': '5px',
+                    } as React.CSSProperties
+                  }
+                  className="choreo-item space-y-3 border-t border-[var(--border-hairline)] pt-6"
+                >
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <span className="text-[12px] font-medium text-[var(--ink-muted)]">
+                      Retrieved documentation ({retrievedRunbooks.length})
+                    </span>
+                    <span className="font-mono text-[11px] text-[var(--ink-muted)]">
+                      Cosine similarity gate ≥ 0.65 (not correctness probability)
+                    </span>
+                  </div>
+
+                  {showNoRelevantNotice && (
+                    <div
+                      role="status"
+                      data-testid="no-relevant-runbooks-banner"
+                      className="rounded-[8px] border border-[var(--status-warn)]/40 bg-[var(--status-warn-soft)] px-3.5 py-2.5 text-[13px] leading-[1.55] text-[var(--ink-primary)]"
+                    >
+                      <span className="font-medium text-[var(--status-warn)]">
+                        No sufficiently relevant documentation found.
+                      </span>{' '}
+                      All retrieved candidates scored below the 65% cosine
+                      similarity threshold; automated remediation is withheld for
+                      human review.
+                    </div>
+                  )}
+
+                  <div className="space-y-3">
+                    {retrievedRunbooks.map((rb) => {
+                      const isRelevant =
+                        rb.meetsThreshold !== false && rb.similarityScore >= 0.65;
+                      const simPct = Math.round(rb.similarityScore * 100);
+                      return (
+                        <div
+                          key={rb.id}
+                          data-testid={`retrieved-runbook-${rb.id}`}
+                          className="rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-page)]/60 p-3.5"
+                        >
+                          <div className="flex flex-wrap items-baseline justify-between gap-2">
+                            <div className="text-[14px] font-medium text-[var(--ink-primary)]">
+                              {rb.title}
+                            </div>
+                            <span
+                              className={`font-mono text-[12px] tabular-nums ${
+                                isRelevant
+                                  ? 'text-[var(--status-ok)]'
+                                  : 'text-[var(--status-warn)]'
+                              }`}
+                            >
+                              {rb.id} · {simPct}% similarity
+                              {typeof rb.cosineDistance === 'number'
+                                ? ` (d=${rb.cosineDistance.toFixed(3)})`
+                                : ''}
+                            </span>
+                          </div>
+
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-[var(--ink-muted)]">
+                            <span>{rb.service}</span>
+                            {rb.category && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>{rb.category}</span>
+                              </>
+                            )}
+                            {rb.environment && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>{rb.environment}</span>
+                              </>
+                            )}
+                            {rb.isSynthetic && (
+                              <span className="rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-recess)] px-1.5 py-0.2 text-[10px]">
+                                synthetic
+                              </span>
+                            )}
+                            <span
+                              className={`ml-auto rounded-[4px] px-1.5 py-0.2 text-[10px] font-medium ${
+                                isRelevant
+                                  ? 'bg-[var(--status-ok-soft)] text-[var(--status-ok)]'
+                                  : 'bg-[var(--status-warn-soft)] text-[var(--status-warn)]'
+                              }`}
+                            >
+                              {isRelevant ? 'Relevant' : 'Below 65% gate'}
+                            </span>
+                          </div>
+
+                          <div className="mt-2 text-[12px] font-medium text-[var(--ink-muted)]">
+                            Supporting passage · {rb.section}
+                          </div>
+                          <p className="mt-1 whitespace-pre-line text-[13px] leading-[1.6] text-[var(--ink-secondary)]">
+                            {rb.excerpt}
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              );
+            })()}
 
             {/* Correlated Commit */}
             {incident.brief.relatedCommit && (
@@ -447,6 +649,28 @@ export function IncidentBrief({
                   {renderInlineCode(incident.brief.proposedAction)}
                 </p>
 
+                {(incident.brief.targetService ||
+                  (incident.brief.actionParameters &&
+                    Object.keys(incident.brief.actionParameters).length > 0)) && (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-page)] px-3 py-2 font-mono text-[12px] text-[var(--ink-secondary)]">
+                    {incident.brief.targetService && (
+                      <span>
+                        <span className="text-[var(--ink-muted)]">target:</span>{' '}
+                        {incident.brief.targetService}
+                      </span>
+                    )}
+                    {incident.brief.actionParameters &&
+                      Object.entries(incident.brief.actionParameters).map(
+                        ([k, v]) => (
+                          <span key={k}>
+                            <span className="text-[var(--ink-muted)]">{k}:</span>{' '}
+                            {Array.isArray(v) ? v.join(', ') : String(v)}
+                          </span>
+                        )
+                      )}
+                  </div>
+                )}
+
                 {editingCommand ? (
                   <textarea
                     aria-label="Edit remediation command"
@@ -498,10 +722,20 @@ export function IncidentBrief({
                         id="outcome-heading"
                         className="text-[14px] font-semibold text-[var(--ink-primary)]"
                       >
-                        {incident.outcome.decision === 'APPROVED'
-                          ? 'Remediation executed and resolved'
-                          : 'Remediation rejected and escalated'}
+                        {isInjectionBlocked ||
+                        executedActionType === 'block_injection'
+                          ? 'Security incident quarantined & escalated to SecOps'
+                          : incident.outcome.decision === 'APPROVED'
+                            ? 'Simulated remediation executed & resolved'
+                            : 'Remediation rejected & escalated to on-call'}
                       </h3>
+                      {incident.outcome.decision === 'APPROVED' &&
+                        !isInjectionBlocked &&
+                        executedActionType !== 'block_injection' && (
+                          <span className="rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-recess)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-muted)]">
+                            Simulated
+                          </span>
+                        )}
                       {executedActionType && (
                         <span
                           data-testid="outcome-action-type-tag"
@@ -596,7 +830,13 @@ export function IncidentBrief({
           <div className="mb-3 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <span
-                className="h-2 w-2 rounded-full bg-[var(--accent)]"
+                className={`h-2 w-2 rounded-full ${
+                  approvalState === 'failed'
+                    ? 'bg-[var(--status-danger)]'
+                    : approvalState === 'executing'
+                      ? 'bg-[var(--status-ok)]'
+                      : 'bg-[var(--accent)]'
+                }`}
                 aria-hidden="true"
               />
               <h3
@@ -606,10 +846,31 @@ export function IncidentBrief({
                 Approval required
               </h3>
             </div>
-            <span className="font-mono text-[12px] text-[var(--accent)]">
-              Checkpoint paused
+            <span
+              data-testid="approval-state-badge"
+              className={`font-mono text-[12px] ${
+                approvalState === 'failed'
+                  ? 'text-[var(--status-danger)]'
+                  : approvalState === 'executing'
+                    ? 'text-[var(--status-ok)]'
+                    : 'text-[var(--accent)]'
+              }`}
+            >
+              {approvalState
+                ? formatApprovalStateLabel(approvalState)
+                : 'Waiting for approval'}
             </span>
           </div>
+
+          {approvalError && (
+            <div
+              role="alert"
+              data-testid="approval-error-banner"
+              className="mb-3 rounded-[8px] border border-[var(--status-danger)]/40 bg-[var(--status-danger-soft)] px-3 py-2 text-[12px] text-[var(--status-danger)]"
+            >
+              Decision failed: {approvalError}
+            </div>
+          )}
 
           <div className="mb-3">
             <label htmlFor="hitl-feedback" className="sr-only">

@@ -15,6 +15,9 @@ interface ApiRunbookRow {
   id: number;
   title: string;
   service_name: string;
+  category?: string;
+  environment?: string;
+  is_synthetic?: boolean;
   content: string;
 }
 
@@ -128,6 +131,9 @@ export function RunbooksPage() {
             code: formatCode(r.id),
             title: r.title,
             service_name: r.service_name,
+            category: r.category ?? 'general',
+            environment: r.environment ?? 'production',
+            is_synthetic: r.is_synthetic ?? true,
             content: r.content,
           }));
           setRunbooks(normalized);
@@ -151,6 +157,8 @@ export function RunbooksPage() {
         rb.code.toLowerCase().includes(q) ||
         rb.title.toLowerCase().includes(q) ||
         rb.service_name.toLowerCase().includes(q) ||
+        rb.category.toLowerCase().includes(q) ||
+        rb.environment.toLowerCase().includes(q) ||
         rb.content.toLowerCase().includes(q)
     );
   }, [runbooks, searchQuery]);
@@ -255,6 +263,16 @@ export function RunbooksPage() {
                     <div className="text-[14px] font-medium leading-[1.35] text-[var(--ink-primary)]">
                       {rb.title}
                     </div>
+                    <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-[var(--ink-muted)]">
+                      <span>{rb.category}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{rb.environment}</span>
+                      {rb.is_synthetic && (
+                        <span className="ml-auto rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-recess)] px-1.5 py-0.2 text-[10px]">
+                          synthetic
+                        </span>
+                      )}
+                    </div>
                   </button>
                 );
               })
@@ -289,6 +307,23 @@ export function RunbooksPage() {
                       <span className="text-[var(--ink-secondary)]">
                         {selectedRunbook.service_name}
                       </span>
+                      <span aria-hidden="true" className="text-[var(--border-strong)]">
+                        ·
+                      </span>
+                      <span className="text-[var(--ink-muted)]">
+                        {selectedRunbook.category}
+                      </span>
+                      <span aria-hidden="true" className="text-[var(--border-strong)]">
+                        ·
+                      </span>
+                      <span className="text-[var(--ink-muted)]">
+                        {selectedRunbook.environment}
+                      </span>
+                      {selectedRunbook.is_synthetic && (
+                        <span className="rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-recess)] px-1.5 py-0.5 text-[11px] text-[var(--ink-muted)]">
+                          Synthetic Demo
+                        </span>
+                      )}
                     </div>
 
                     <Link

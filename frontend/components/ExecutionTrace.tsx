@@ -258,6 +258,26 @@ export function ExecutionTrace({ incident }: ExecutionTraceProps) {
                         {statusText}
                       </span>
 
+                      {node.id === 'log_parser' &&
+                        Boolean(node.payload?.injection_detected) && (
+                          <span
+                            data-testid="trace-injection-badge"
+                            className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--status-danger)]/35 bg-[var(--status-danger-soft)] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[var(--status-danger)]"
+                          >
+                            Injection blocked
+                          </span>
+                        )}
+
+                      {node.id === 'log_parser' &&
+                        Boolean(node.payload?.secrets_redacted) && (
+                          <span
+                            data-testid="trace-secrets-redacted-badge"
+                            className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--status-warn)]/35 bg-[var(--status-warn-soft)] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[var(--status-warn)]"
+                          >
+                            Secrets redacted
+                          </span>
+                        )}
+
                       {node.id === 'root_cause_critic' &&
                         node.triggeredRetry && (
                           <span
@@ -360,6 +380,55 @@ export function ExecutionTrace({ incident }: ExecutionTraceProps) {
                         </p>
                       ) : (
                         <>
+                          {node.id === 'log_parser' &&
+                            node.payload?.parsed_error != null &&
+                            typeof node.payload.parsed_error === 'object' && (
+                              <div className="space-y-1.5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-paper)] p-3 text-[12px]">
+                                <div className="font-medium text-[var(--ink-muted)]">
+                                  Extracted log fields
+                                </div>
+                                <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[11px] text-[var(--ink-secondary)]">
+                                  {Boolean(
+                                    (node.payload.parsed_error as Record<string, unknown>)
+                                      .service_name
+                                  ) && (
+                                    <span>
+                                      service:{' '}
+                                      {String(
+                                        (node.payload.parsed_error as Record<string, unknown>)
+                                          .service_name
+                                      )}
+                                    </span>
+                                  )}
+                                  {Boolean(
+                                    (node.payload.parsed_error as Record<string, unknown>)
+                                      .error_type
+                                  ) && (
+                                    <span>
+                                      error:{' '}
+                                      {String(
+                                        (node.payload.parsed_error as Record<string, unknown>)
+                                          .error_type
+                                      )}
+                                    </span>
+                                  )}
+                                  {Boolean(
+                                    (node.payload.parsed_error as Record<string, unknown>)
+                                      .search_query
+                                  ) && (
+                                    <span>
+                                      query: &ldquo;
+                                      {String(
+                                        (node.payload.parsed_error as Record<string, unknown>)
+                                          .search_query
+                                      )}
+                                      &rdquo;
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+
                           {node.attempts.length > 1 && (
                             <div className="space-y-3">
                               <div className="text-[12px] font-medium text-[var(--ink-muted)]">
@@ -399,35 +468,72 @@ export function ExecutionTrace({ incident }: ExecutionTraceProps) {
 
                           {node.runbookSnippets.length > 0 && (
                             <div className="space-y-3">
-                              <div className="text-[12px] font-medium text-[var(--ink-muted)]">
-                                Retrieved runbook snippets
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-[12px] font-medium text-[var(--ink-muted)]">
+                                  Retrieved runbook passages
+                                </span>
+                                {node.id === 'runbook_rag' &&
+                                  node.runbookSnippets.every(
+                                    (s) =>
+                                      s.meetsThreshold === false ||
+                                      s.similarityScore < 0.65
+                                  ) && (
+                                    <span className="font-mono text-[11px] text-[var(--status-warn)]">
+                                      No candidate met 65% threshold
+                                    </span>
+                                  )}
                               </div>
                               <div className="space-y-3 divide-y divide-[var(--border-hairline)]">
-                                {node.runbookSnippets.map((snippet) => (
-                                  <div
-                                    key={snippet.id}
-                                    className="pt-3 text-[13px] first:pt-0"
-                                  >
-                                    <div className="flex flex-wrap items-baseline justify-between gap-2">
-                                      <span className="font-medium text-[var(--ink-primary)]">
-                                        {snippet.title}
-                                      </span>
-                                      <span className="font-mono text-[12px] text-[var(--ink-muted)] tabular-nums">
-                                        {snippet.id} ·{' '}
-                                        {(
-                                          snippet.similarityScore * 100
-                                        ).toFixed(0)}
-                                        % match
-                                      </span>
+                                {node.runbookSnippets.map((snippet) => {
+                                  const isRelevant =
+                                    snippet.meetsThreshold !== false &&
+                                    snippet.similarityScore >= 0.65;
+                                  return (
+                                    <div
+                                      key={snippet.id}
+                                      className="pt-3 text-[13px] first:pt-0"
+                                    >
+                                      <div className="flex flex-wrap items-baseline justify-between gap-2">
+                                        <span className="font-medium text-[var(--ink-primary)]">
+                                          {snippet.title}
+                                        </span>
+                                        <span
+                                          className={`font-mono text-[12px] tabular-nums ${
+                                            isRelevant
+                                              ? 'text-[var(--status-ok)]'
+                                              : 'text-[var(--status-warn)]'
+                                          }`}
+                                        >
+                                          {snippet.id} ·{' '}
+                                          {(
+                                            snippet.similarityScore * 100
+                                          ).toFixed(0)}
+                                          % match
+                                        </span>
+                                      </div>
+                                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-[var(--ink-muted)]">
+                                        <span>{snippet.service}</span>
+                                        {snippet.category && (
+                                          <>
+                                            <span aria-hidden="true">·</span>
+                                            <span>{snippet.category}</span>
+                                          </>
+                                        )}
+                                        {snippet.environment && (
+                                          <>
+                                            <span aria-hidden="true">·</span>
+                                            <span>{snippet.environment}</span>
+                                          </>
+                                        )}
+                                        <span aria-hidden="true">·</span>
+                                        <span>{snippet.section}</span>
+                                      </div>
+                                      <p className="mt-1.5 whitespace-pre-line leading-[1.55] text-[var(--ink-secondary)]">
+                                        {snippet.excerpt}
+                                      </p>
                                     </div>
-                                    <div className="mt-0.5 text-[12px] text-[var(--ink-muted)]">
-                                      {snippet.section}
-                                    </div>
-                                    <p className="mt-1.5 whitespace-pre-line leading-[1.55] text-[var(--ink-secondary)]">
-                                      {snippet.excerpt}
-                                    </p>
-                                  </div>
-                                ))}
+                                  );
+                                })}
                               </div>
                             </div>
                           )}

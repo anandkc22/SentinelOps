@@ -5,7 +5,16 @@ export type IncidentStatus =
   | 'waiting_approval'
   | 'resolved'
   | 'escalated'
-  | 'rejected';
+  | 'rejected'
+  | 'failed';
+
+export type ApprovalLifecycleState =
+  | 'waiting_approval'
+  | 'approved'
+  | 'rejected'
+  | 'executing'
+  | 'completed'
+  | 'failed';
 
 export type SimulationScenarioId =
   | 'db_pool'
@@ -44,7 +53,7 @@ export type WsConnectionStatus =
 
 export interface LiveWsFrame {
   node: string;
-  status: 'running' | 'completed' | 'waiting_approval' | 'failed';
+  status: 'running' | 'completed' | 'waiting_approval' | 'rejected' | 'failed';
   payload: Record<string, unknown>;
   latency_ms: number;
   timestamp: string;
@@ -72,6 +81,11 @@ export interface RunbookSnippet {
   title: string;
   service: string;
   similarityScore: number;
+  cosineDistance?: number;
+  meetsThreshold?: boolean;
+  category?: string;
+  environment?: string;
+  isSynthetic?: boolean;
   section: string;
   excerpt: string;
 }
@@ -119,17 +133,34 @@ export interface InjectionEvidenceItem {
   matched_excerpt: string;
 }
 
+export interface ExtractedLogEvidence {
+  serviceName?: string;
+  errorType?: string;
+  stackTraceSummary?: string;
+  searchQuery?: string;
+  incidentCategory?: string;
+  environment?: string;
+}
+
 export interface RootCauseBrief {
   headline: string;
   summary: string;
   affectedModule: string;
   exceptionType: string;
-  confidenceScore: number; // 0.0 to 1.0
+  extractedLogEvidence?: ExtractedLogEvidence | null;
+  confidenceScore: number; // heuristic 0.0 to 1.0 (not calibrated probability)
   citationVerified?: boolean;
+  citedRunbookIds?: string[];
   actionType?: string;
+  targetService?: string;
+  actionParameters?: Record<string, unknown>;
   injectionDetected?: boolean;
   injectionEvidence?: InjectionEvidenceItem[];
+  secretsRedacted?: boolean;
+  redactedSecretTypes?: string[];
   citedRunbook: RunbookSnippet | null;
+  retrievedRunbooks?: RunbookSnippet[];
+  noRelevantRunbooks?: boolean;
   relatedCommit: RelatedCommit | null;
   proposedAction: string;
   proposedCommand: string;
@@ -162,6 +193,7 @@ export interface IncidentRecord {
   nodes: AgentNodeState[];
   brief: RootCauseBrief | null;
   humanDecision: HumanDecision;
+  approvalError?: string | null;
   outcome: ExecutionOutcome | null;
   retryCount: number;
 }
