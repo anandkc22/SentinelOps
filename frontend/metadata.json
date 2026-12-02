@@ -1,0 +1,6 @@
+{
+  "name": "SentinelOps // Incident Copilot",
+  "description": "Autonomous Incident Triage & Remediation Copilot with live LangGraph execution traces, self-correcting Runbook RAG, and Human-in-the-Loop approval gates.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

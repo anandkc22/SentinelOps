@@ -1,0 +1,138 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --font-sans: var(--font-sans-grotesk), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+:root {
+  --bg-page: #f9f9f6;
+  --bg-paper: #ffffff;
+  --bg-recess: #f1f0ea;
+  --bg-code: #f5f4ef;
+  --ink-primary: #121316;
+  --ink-secondary: #4b4b46;
+  --ink-muted: #5f5f59;
+  --border-hairline: rgba(18, 19, 22, 0.11);
+  --border-strong: rgba(18, 19, 22, 0.24);
+  --accent: #b83b0a;
+  --accent-hover: #963008;
+  --accent-soft: rgba(184, 59, 10, 0.08);
+  --status-ok: #15803d;
+  --status-ok-soft: rgba(21, 128, 61, 0.09);
+  --status-warn: #854d0e;
+  --status-warn-soft: rgba(133, 77, 14, 0.10);
+  --status-danger: #b91c1c;
+  --status-danger-soft: rgba(185, 28, 28, 0.08);
+  --ease-editorial: cubic-bezier(0.22, 1, 0.36, 1);
+  color-scheme: light;
+}
+
+html.dark {
+  --bg-page: #111214;
+  --bg-paper: #17181b;
+  --bg-recess: #1f2024;
+  --bg-code: #0e0f11;
+  --ink-primary: #f2f1ec;
+  --ink-secondary: #b5b3ab;
+  --ink-muted: #9a9890;
+  --border-hairline: rgba(242, 241, 236, 0.11);
+  --border-strong: rgba(242, 241, 236, 0.24);
+  --accent: #fb923c;
+  --accent-hover: #f97316;
+  --accent-soft: rgba(251, 146, 60, 0.12);
+  --status-ok: #4ade80;
+  --status-ok-soft: rgba(74, 222, 128, 0.12);
+  --status-warn: #fbbf24;
+  --status-warn-soft: rgba(251, 191, 36, 0.12);
+  --status-danger: #f87171;
+  --status-danger-soft: rgba(248, 113, 113, 0.12);
+  color-scheme: dark;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--bg-page);
+    color: var(--ink-primary);
+    caret-color: var(--accent);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  ::selection {
+    background-color: var(--ink-primary);
+    color: var(--bg-paper);
+  }
+
+  a {
+    text-underline-offset: 0.22em;
+  }
+
+  button,
+  [role="button"],
+  a[href] {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  /* Custom scrollbars aligned with the Swiss Technical Monograph palette */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--border-strong);
+    border-radius: 3px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--ink-muted);
+  }
+}
+
+@keyframes choreo-rise {
+  from {
+    opacity: 0;
+    transform: translateY(var(--rise, 8px));
+  }
+}
+
+@keyframes choreo-fade-only {
+  from {
+    opacity: 0;
+  }
+}
+
+.choreo-item {
+  animation: choreo-rise var(--dur, 400ms) var(--ease-editorial) both;
+  animation-delay: var(--delay, 0ms);
+}
+
+.choreo-fade {
+  animation: choreo-fade-only var(--dur, 340ms) var(--ease-editorial) both;
+  animation-delay: var(--delay, 0ms);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .choreo-item,
+  .choreo-fade {
+    animation-name: choreo-fade-only;
+    animation-duration: 160ms;
+    animation-delay: 0ms !important;
+  }
+}

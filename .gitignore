@@ -1,0 +1,33 @@
+# Environment
+.env
+.env.*
+!.env.example
+
+# Agent / local tooling
+.agent/
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Node / Next.js
+node_modules/
+dist/
+.next/
+out/
+build/
+*.tsbuildinfo
+
+# Logs & OS / Editor scratch files
+*.log
+.DS_Store
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
